@@ -5,7 +5,7 @@
 'use strict';
 
 // Her yayında artırın; sw.js'deki SURUM ('defter-vN') ile aynı numara olmalı.
-const UYGULAMA_SURUM = { no: 12, tarih: '28.11.2026' };
+const UYGULAMA_SURUM = { no: 13, tarih: '29.11.2026' };
 // ORB taraması: bilgisayardaki orb_tarama.ps1 sonuçları bu Apps Script web uygulamasına gönderir; uygulama buradan okur.
 const ORB_ADRES = 'https://script.google.com/macros/s/AKfycbws4zN12Rf-z-nSgukF_r9ng7J_OMvJ030WTArtojJMgU0DIkP6osCOyyYVZhre8MXIPQ/exec';
 
@@ -752,12 +752,18 @@ function portfoyBos(main, ne) {
 // Tarama → seçim → temel + teknik → yön → spot hedef/stop → opsiyon alternatifleri.
 // Tarama, fiyat geçmişi ve opsiyon zinciri Apps Script aracısından (ORB web uygulaması, apps-script/Zincir.gs) gelir;
 // temel veri Finnhub. Hesaplar bilgisayardaki araclar/hisse_akisi/*.py ile aynı mantıktadır. Kendi yöntemimiz; yatırım tavsiyesi değildir.
+// Hazır kriterler: [ad, FinViz filtresi, ek]. ek.olay → aracıda olay kaynağı; ek.minPuan → huni puan eşiği; ek.etiket → "neden listede" çipi.
+// Olay eşikleri kendi kurallarımız (başlangıç noktası).
 const ZINCIR_HAZIR = [
   ['Aşırı satılmış büyükler', 'cap_largeover,ta_rsi_os30'],
   ['Trend + momentum', 'cap_midover,ta_sma50_pa,ta_sma200_pa,ta_perf_4wup,sh_avgvol_o1000'],
   ['Kaliteli, makul F/K', 'cap_largeover,fa_pe_u20,fa_roe_o15,fa_epsqoq_pos'],
   ['52H zirveye yakın', 'cap_midover,ta_highlow52w_b0to5h,ta_sma50_pa'],
-  ['Geri çekilen büyüme', 'cap_midover,ta_highlow52w_10to30-bhx,fa_epsqoq_o25,fa_salesqoq_o25']
+  ['Geri çekilen büyüme', 'cap_midover,ta_highlow52w_10to30-bhx,fa_epsqoq_o25,fa_salesqoq_o25'],
+  ['⚡ Olay: insider küme alımı (14 gün, 2+ alıcı, ≥ 100 bin $)', '', { olay: 'insider' }],
+  ['⚡ Olay: bilanço sonrası güç (5 gün içinde bilanço, hafta > +%10)', 'cap_midover,earningsdate_prevdays5,ta_perf_1w10o', { etiket: '📈 bilanço sonrası güç' }],
+  ['⚡ Olay: zirve kırılımı (yeni 52H zirve, hacim > 1,5×)', 'cap_midover,ta_highlow52w_nh,sh_relvol_o1.5', { etiket: '🚀 52H zirve + hacim' }],
+  ['⚡ Olay: sert düşüş + sağlam temel (hafta < −%10, puan ≥ 60)', 'cap_midover,ta_perf_1w10u', { etiket: '📉 sert düşüş', minPuan: 60 }]
 ];
 const zBellek = new Map();
 async function zincirAl(param, sure = 5 * 6e4, yenile = false) {
@@ -1013,43 +1019,127 @@ function ekranZincir(main, param, yenile) {
   main.innerHTML = `
   <form class="kart" id="z-form"><h2>⛓️ Hisse akışı <small>· 1. adım: tarama</small></h2>
     <p class="alt" style="margin-top:0">Tarama → seçim → temel + teknik → yön → hedef/stop → opsiyon.</p>
-    <label>Hazır kriter<select id="z-hazir"><option value="">— seç ya da kodları yaz —</option>${ZINCIR_HAZIR.map(([ad, f]) => `<option value="${esc(f)}">${esc(ad)}</option>`).join('')}</select></label>
+    <label>Hazır kriter<select id="z-hazir"><option value="">— seç ya da kodları yaz —</option>${ZINCIR_HAZIR.map(([ad], i) => `<option value="${i}" ${son && son.hazir === i ? 'selected' : ''}>${esc(ad)}</option>`).join('')}</select></label>
     <label>FinViz filtre kodları <small>(virgülle; boş = yalnız trend)</small><input id="z-filtre" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="ör. cap_largeover,ta_rsi_os30" value="${esc((son && son.filtre) || '')}"></label>
     <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="z-trend" ${!son || son.trend ? 'checked' : ''} style="width:auto"> Reddit + StockTwits trend listesi</label>
     <div class="dugmeler"><button class="dugme" type="submit">Tara</button><span class="bosluk"></span><span class="alt">${son ? 'son tarama ' + onceSure(son.zaman) : ''}</span></div>
   </form>
   <form class="kart ara" id="z-kod"><input id="z-kod-in" placeholder="ya da hisse kodu (ör. TSLA)" autocomplete="off" autocapitalize="characters" maxlength="10" aria-label="Hisse kodu"><button class="dugme" type="submit">Akışa başla</button></form>
   <div id="z-sonuc"></div>`;
-  $('#z-hazir', main).onchange = e => { if (e.target.value) $('#z-filtre', main).value = e.target.value; };
+  $('#z-hazir', main).onchange = e => {
+    const h = ZINCIR_HAZIR[e.target.value]; if (!h) return;
+    $('#z-filtre', main).value = h[1];
+    if (h[2] && h[2].olay) $('#z-trend', main).checked = false;
+  };
   $('#z-kod', main).onsubmit = e => { e.preventDefault(); const v = kod($('#z-kod-in', main).value); if (v) location.hash = 'zincir/' + encodeURIComponent(v); };
   const sonucEl = $('#z-sonuc', main);
   if (son) zTaramaCiz(sonucEl, son);
   $('#z-form', main).onsubmit = async e => {
     e.preventDefault();
     const filtre = $('#z-filtre', main).value.trim().replace(/\s+/g, ''), trend = $('#z-trend', main).checked;
-    if (!filtre && !trend) { bildir('Filtre yaz ya da trend listesini seç.'); return; }
+    // Hazır seçim yalnız filtre değiştirilmediyse geçerli
+    const hi = $('#z-hazir', main).value === '' ? null : Number($('#z-hazir', main).value);
+    const hazir = hi !== null && ZINCIR_HAZIR[hi] && ZINCIR_HAZIR[hi][1] === filtre ? hi : null;
+    const ek = (hazir !== null && ZINCIR_HAZIR[hazir][2]) || {};
+    if (!filtre && !trend && !ek.olay) { bildir('Filtre yaz ya da trend listesini seç.'); return; }
     sonucEl.innerHTML = '<div class="kart yukleniyor">Taranıyor… (20–40 sn sürebilir)</div>';
     try {
-      const p = { islem: 'tarama', adet: 20 }; if (filtre) p.finviz = filtre; if (trend) p.trend = '1';
+      const p = { islem: 'tarama', adet: 20 }; if (filtre) p.finviz = filtre; if (trend) p.trend = '1'; if (ek.olay) p.olay = ek.olay;
       const v = await zincirAl(p, 10 * 6e4, true);
-      const kayit = { filtre, trend, zaman: new Date().toISOString(), v };
+      const kayit = { filtre, trend, hazir, zaman: new Date().toISOString(), v };
       depo.koy('zTarama', kayit);
       if (aktif.ad === 'zincir') zTaramaCiz(sonucEl, kayit);
     } catch (err) { sonucEl.innerHTML = hataKutusu(err); }
   };
 }
+/**
+ * Huni: tarama adaylarını Borsa Defteri yönteminden geçirir (temelHesapla — Analiz ile aynı puan, eleme, tutarlılık, veri kontrolü).
+ * Sınıf: 0 = sıralamada · 1 = puan eşiğinin altında · 2 = eleme akışında elendi · 3 = veri tutarsız · 4 = veri yok.
+ */
+function zHuniOzet(t, m, fiyat, pr, kz, minPuan) {
+  if (!m || !Object.keys(m).length) return { sinif: 4, hata: 'Finnhub verisi yok' };
+  const h = temelHesapla(t, m, { c: fiyat }, pr || {}, Array.isArray(kz) ? kz : []);
+  const deg = h.akis.filter(x => x.durum !== 'yok' && x.durum !== 'elle');
+  const o = { puan: h.p.bilesik, boyut: h.p.boyut, gecti: deg.filter(x => x.durum === 'gecti').length, toplam: deg.length,
+    dikkat: h.dikkatSay, elenen: h.elenen >= 0 ? h.akis[h.elenen].ad : null, tut: h.tut ? h.tut.seviye : null, sorun: h.sorunlar, bayrak: h.bayrakSay };
+  o.sinif = o.sorun.length ? 3 : o.elenen ? 2 : o.puan === null ? 4 : minPuan && o.puan < minPuan ? 1 : 0;
+  return o;
+}
+function zHuniHtml(o, minPuan) {
+  if (!o) return '<span class="alt">puan bekleniyor…</span>';
+  if (o.hata) return `<span class="cip">— ${esc(o.hata)}</span>`;
+  if (o.puan === null && !o.sorun.length) return '<span class="cip">— Finnhub\'da puanlanacak veri yok</span>';
+  const renkP = o.puan === null ? '' : o.puan >= 70 ? ' yesil' : o.puan >= 40 ? ' sari' : ' kirmizi';
+  const b = BOYUTLAR.map(k => k[0] + (o.boyut[k] ?? '–')).join(' · ');
+  return `<span class="cip${renkP}">Puan ${o.puan ?? '—'}</span> <span class="alt">${b} · ✅ ${o.gecti}/${o.toplam}${o.dikkat ? ' · ⚠️ ' + o.dikkat : ''}${o.tut ? ' · tutarlılık ' + esc(o.tut) : ''}</span>
+    ${o.sinif === 1 ? `<div style="margin-top:3px"><span class="cip">puan < ${minPuan}</span></div>` : ''}
+    ${o.elenen ? `<div style="margin-top:3px"><span class="cip kirmizi">⛔ elendi: ${esc(o.elenen)}</span></div>` : ''}
+    ${o.sorun.length ? `<div style="margin-top:3px"><span class="cip kirmizi">⚠️ veri tutarsız: ${esc(o.sorun.join(', '))}</span></div>` : ''}`;
+}
+function zNedenCipleri(x, etiket) {
+  const c = [];
+  if (x.olay) c.push(x.olay);
+  if (etiket) c.push(etiket);
+  if (sayiMi(x.goreli_hacim) && x.goreli_hacim >= 1.5) c.push('🔊 hacim ' + nf(1).format(x.goreli_hacim) + '×');
+  if (sayiMi(x.degisim_1h) && Math.abs(x.degisim_1h) >= 10) c.push('1H ' + yuzde(x.degisim_1h / 100));
+  return c.map(s => `<span class="cip sari">${esc(s)}</span>`).join(' ');
+}
+
 function zTaramaCiz(el, k) {
   const v = k.v, ad = v.adaylar || [];
-  el.innerHTML = `<div class="kart"><h2>2. adım: seç <small>· ${ad.length} aday</small></h2>
-    ${(v.hatalar || []).length ? `<div class="uyari">⚠️ ${esc(v.hatalar.join(' · '))}</div>` : ''}
-    <p class="alt" style="margin-top:0">İncelemek istediğine dokun. Sıra: 1A değişim · RSI · SMA50'ye uzaklık · zirveden uzaklık.${v.adres ? ` <a href="${esc(v.adres)}" target="_blank" rel="noopener">FinViz'de aç ↗</a>` : ''}</p>
-    <ul class="liste">${ad.map(x => `<li class="satir" onclick="location.hash='zincir/${encodeURIComponent(x.ticker)}'">
+  const ek = (k.hazir != null && ZINCIR_HAZIR[k.hazir] && ZINCIR_HAZIR[k.hazir][2]) || {};
+  const minPuan = ek.minPuan || 0;
+  const huniVar = veriVarMi() && !ayarlar().demo;
+  const sonuc = new Map();
+  const jeton = (zTaramaCiz.j = (zTaramaCiz.j || 0) + 1);
+  const satir = x => {
+    const o = sonuc.get(x.ticker);
+    return `<li class="satir" data-t="${esc(x.ticker)}" style="${o && o.sinif > 0 ? 'opacity:.6' : ''}" onclick="location.hash='zincir/${encodeURIComponent(x.ticker)}'">
       <div class="sol"><div class="kod">${esc(x.ticker)} ${x.kaynak.map(s => `<span class="cip${x.kaynak.length > 1 ? ' yesil' : ''}">${esc(s)}</span>`).join(' ')}</div>
         <div class="alt">${esc(x.sirket || '')}${x.sektor ? ' · ' + esc(x.sektor) : ''}${x.piyasa_degeri ? ' · ' + esc(x.piyasa_degeri) : ''}</div>
+        ${zNedenCipleri(x, ek.etiket) ? `<div style="margin-top:3px">${zNedenCipleri(x, ek.etiket)}</div>` : ''}
         <div class="alt">${sayiMi(x.degisim_1a) ? yuzde(x.degisim_1a / 100) + ' 1A' : ''}${sayiMi(x.rsi14) ? ' · RSI ' + sayi(x.rsi14) : ''}${sayiMi(x.sma50) ? ' · SMA50 ' + yuzde(x.sma50 / 100) : ''}${sayiMi(x.zirve) ? ' · zirve ' + yuzde(x.zirve / 100) : ''}</div>
+        ${huniVar ? `<div class="z-puan" style="margin-top:4px">${zHuniHtml(o, minPuan)}</div>` : ''}
         ${x.not ? `<div style="margin-top:3px"><span class="cip sari">⚠️ ${esc(x.not)}</span></div>` : ''}</div>
-      <div class="sag"><div class="kod">${usd(x.fiyat)}</div></div></li>`).join('')}</ul>
-    <p class="alt" style="margin:10px 0 0">ETF ve endeksler (SPY, QQQ…) trend listesinde çıkabilir. Kaynaklar: FinViz, ApeWisdom (Reddit), StockTwits, Yahoo (~15 dk gecikmeli). Yatırım tavsiyesi değildir.</p></div>`;
+      <div class="sag"><div class="kod">${usd(x.fiyat)}</div></div></li>`;
+  };
+  const ciz = (sirali, durum) => {
+    let liste = ad.slice();
+    if (sirali) liste.sort((a, b) => { const oa = sonuc.get(a.ticker) || { sinif: 4 }, ob = sonuc.get(b.ticker) || { sinif: 4 };
+      return oa.sinif - ob.sinif || (ob.puan ?? -1) - (oa.puan ?? -1); });
+    const sirada = [...sonuc.values()].filter(o => o.sinif === 0).length;
+    el.innerHTML = `<div class="kart"><h2>2. adım: seç <small>· ${ad.length} aday${sirali && huniVar ? ' · ' + sirada + ' sıralamada' : ''}</small></h2>
+    ${(v.hatalar || []).length ? `<div class="uyari">⚠️ ${esc(v.hatalar.join(' · '))}</div>` : ''}
+    <p class="alt" style="margin-top:0">İncelemek istediğine dokun. ${huniVar ? `Sıra: Borsa Defteri puanı (Kalite · Değer · Büyüme · Risk, Ayarlar'daki ağırlıklar); elenenler, veri tutarsızlar${minPuan ? ' ve puanı ' + minPuan + '\'ın altındakiler' : ''} altta, soluk.` : 'Kendi puanımızla sıralama için Ayarlar\'dan Finnhub anahtarını gir.'}${v.adres ? ` <a href="${esc(v.adres)}" target="_blank" rel="noopener">FinViz'de aç ↗</a>` : ''}</p>
+    <div id="z-huni-durum">${durum || ''}</div>
+    ${!ad.length ? '<p class="alt">Bu kriterle aday çıkmadı. Piyasa kapalıyken (hafta sonu, tatil) hacim ve gün içi koşullu filtreler az sonuç verir.</p>' : ''}
+    <ul class="liste">${liste.map(satir).join('')}</ul>
+    <p class="alt" style="margin:10px 0 0">Puan, eleme ve tutarlılık kendi yöntemimizdir; Analiz ekranıyla aynı hesap. ETF ve endeksler (SPY, QQQ…) trend listesinde çıkabilir; ETF'lerde puan çıkmaz. Kaynaklar: FinViz, ApeWisdom (Reddit), StockTwits, OpenInsider, Finnhub, Yahoo (~15 dk gecikmeli). Yatırım tavsiyesi değildir.</p></div>`;
+  };
+  ciz(false);
+  if (!huniVar || !ad.length) return;
+  (async () => {
+    const durumEl = () => $('#z-huni-durum', el);
+    for (let i = 0; i < ad.length; i++) {
+      if (zTaramaCiz.j !== jeton || aktif.ad !== 'zincir' || !el.isConnected) return;
+      const x = ad[i];
+      const d = durumEl(); if (d) d.innerHTML = `<div class="alt yukleniyor">🧮 Kendi puanımızla değerlendiriliyor… ${i}/${ad.length} (ilk sefer ~1 dk; sonra önbellekten anında)</div>`;
+      try {
+        const [m, pr, kz] = await Promise.all([api.metrik(x.ticker), api.profil(x.ticker).catch(() => ({})), api.kazanc(x.ticker).catch(() => [])]);
+        sonuc.set(x.ticker, zHuniOzet(x.ticker, m, x.fiyat, pr, kz, minPuan));
+      } catch (err) {
+        if (err.message === 'ANAHTAR' || /sınır|ulaşılamadı|anahtar/i.test(err.message)) {
+          if (zTaramaCiz.j === jeton) ciz(true, `<div class="uyari">⚠️ Puanlama yarıda kaldı: ${esc(err.message)}</div>`);
+          return;
+        }
+        sonuc.set(x.ticker, { sinif: 4, hata: 'veri alınamadı' });
+      }
+      if (zTaramaCiz.j !== jeton) return;
+      const li = el.querySelector(`li[data-t="${CSS.escape(x.ticker)}"]`);
+      if (li) { const o = sonuc.get(x.ticker); const s = $('.z-puan', li); if (s) s.innerHTML = zHuniHtml(o, minPuan); if (o.sinif > 0) li.style.opacity = '.6'; }
+    }
+    if (zTaramaCiz.j === jeton && aktif.ad === 'zincir' && el.isConnected) ciz(true);
+  })();
 }
 
 async function zincirHisse(main, t, yenile) {
